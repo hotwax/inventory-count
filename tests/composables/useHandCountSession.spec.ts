@@ -63,12 +63,21 @@ describe("direct handcount session ownership", () => {
     state.locks = []; state.status = "SESSION_SUBMITTED"; await session.start("S1");
     expect(state.acquire).not.toHaveBeenCalled(); session.stop();
   });
-  it.each(["lockForceReleased", "lockExpired", "reacquireLock", "heartbeatError"])("disables edits and sync when the heartbeat reports %s", async type => {
+  it.each(["lockForceReleased", "lockExpired", "reacquireLock"])("disables edits and sync when the heartbeat reports %s", async type => {
     const session = useHandCountSession(); await session.start("S1");
     state.workers[0].worker.onmessage({ data: { type } });
     expect(session.mutable.value).toBe(false); await waitForSessionTeardown();
     expect(state.flush).not.toHaveBeenCalled();
     expect(state.workers[1].api.stopScheduling).toHaveBeenCalled();
+  });
+  // One failed beat is usually a dropped connection; the lease still runs to its thruDate and lockExpired
+  // ends it. A save is still checked against the server lock (checkMutable), covered by the next test.
+  it("keeps editing through a single failed heartbeat", async () => {
+    const session = useHandCountSession(); await session.start("S1");
+    state.workers[0].worker.onmessage({ data: { type: "heartbeatError", error: "Network Error" } });
+    expect(session.mutable.value).toBe(true);
+    expect(state.workers[1].api.stopScheduling).not.toHaveBeenCalled();
+    session.stop();
   });
   it("rejects a save if the lock disappears rather than treating an empty list as permission", async () => {
     const session = useHandCountSession(); await session.start("S1"); state.locks = [];

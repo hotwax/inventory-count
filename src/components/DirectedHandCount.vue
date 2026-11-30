@@ -246,7 +246,7 @@ async function load() {
     const pageSize = 500;
     for(let pageIndex = 0; ; pageIndex++) {
       const response = await counts.getSessionItemsByImportId({ inventoryCountImportId: props.inventoryCountImportId,
-        facilityId: useProductStore().getCurrentFacility.facilityId, pageIndex, pageSize });
+        facilityId: useProductStore().getCurrentFacility?.facilityId, pageIndex, pageSize });
       if(id !== visit) {return;}
       if(response?.status !== 200 || !Array.isArray(response.data) || commonUtil.hasError(response)) {throw new Error("Session items unavailable");}
       await counts.storeInventoryCountItems(response.data);

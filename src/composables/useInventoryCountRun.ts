@@ -184,40 +184,32 @@ export function useInventoryCountRun() {
   async function getCreatedAndAssignedWorkEfforts(params: any) {
     let workEfforts: any[] = [];
     let total = 0;
-    let isScrollable = true;
+    let isScrollable = false;
 
-    try {
-      const resp = await api({
-        url: 'inventory-cycle-count/cycleCounts/workEfforts',
-        method: 'get',
-        params: {
-          pageSize: params.pageSize || import.meta.env.VITE_VIEW_SIZE,
-          pageIndex: params.pageIndex || 0,
-          facilityId: params.facilityId,
-          statusId: params.statusId,
-          statusId_op: params.statusId_op
-        }
-      });
-
-      if (!commonUtil.hasError(resp) && resp?.data?.cycleCounts?.length > 0) {
-        const fetched = resp?.data.cycleCounts;
-        const totalCount = resp?.data.cycleCountsCount || 0;
-
-        workEfforts = fetched.map((we: any) => ({
-          ...we,
-          sessions: we.sessions || []
-        }));
-
-        total = totalCount;
-        isScrollable = workEfforts.length < totalCount;
-      } else {
-        isScrollable = params.pageIndex > 0 ? false : true;
-        workEfforts = [];
-        throw resp?.data;
+    // A failed request is thrown to the caller. Returning an empty list for it made the Count page say
+    // "All caught up!" to a store whose counts simply had not loaded.
+    const resp = await api({
+      url: 'inventory-cycle-count/cycleCounts/workEfforts',
+      method: 'get',
+      params: {
+        pageSize: params.pageSize || import.meta.env.VITE_VIEW_SIZE,
+        pageIndex: params.pageIndex || 0,
+        facilityId: params.facilityId,
+        statusId: params.statusId,
+        statusId_op: params.statusId_op
       }
-    } catch (err) {
-      logger.error('Error fetching work efforts:', err);
-      isScrollable = false;
+    });
+    if (commonUtil.hasError(resp)) throw resp;
+
+    // No open counts is a normal answer (a store that has submitted everything), not an error.
+    const fetched = resp?.data?.cycleCounts || [];
+    if (fetched.length) {
+      workEfforts = fetched.map((we: any) => ({
+        ...we,
+        sessions: we.sessions || []
+      }));
+      total = resp?.data?.cycleCountsCount || 0;
+      isScrollable = workEfforts.length < total;
     }
 
     return { workEfforts, total, isScrollable };

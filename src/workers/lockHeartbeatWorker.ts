@@ -67,6 +67,11 @@ function stopHeartbeat() {
  */
 async function performHeartbeat() {
   if (!currentState) return
+  // stopHeartbeat (or a new startHeartbeat) replaces currentState. A beat still waiting on the network
+  // must then do nothing more: extending or reporting a lock that was just released crashed the page
+  // ("Cannot set properties of null (setting 'thruDate')") and re-extended the released lock.
+  const state = currentState
+  const isStale = () => currentState !== state
 
   const {
     inventoryCountImportId,
@@ -128,13 +133,18 @@ async function performHeartbeat() {
 
       activeLock = resp?.entityValueList?.[0] || null
     } catch (err: any) {
+      if (isStale()) return
       logger.error('[LockHeartbeatWorker] Active lock check failed:', err)
       self.postMessage({
         type: 'heartbeatError',
         error: err?.message ?? String(err)
       })
-      // Don’t stop the heartbeat on transient errors
+      // A failed check says nothing about the lock: keep the lease and try again on the next beat.
+      // Falling through here reported "force-released by another user" and sent the user out of the
+      // session whenever the store's connection dropped for a moment.
+      return
     }
+    if (isStale()) return
 
     if (!activeLock) {
       // No active lock found – someone force-released it or session ended
@@ -171,6 +181,7 @@ async function performHeartbeat() {
       headers: { Authorization: `Bearer ${token}` },
       data: body
     })
+    if (isStale()) return
 
     // Update local state
     lock.thruDate = newThruDate
@@ -178,6 +189,7 @@ async function performHeartbeat() {
 
     self.postMessage({ type: 'heartbeatSuccess', thruDate: newThruDate })
   } catch (err: any) {
+    if (isStale()) return
     logger.error('[LockHeartbeatWorker] Heartbeat error:', err)
     self.postMessage({
       type: 'heartbeatError',

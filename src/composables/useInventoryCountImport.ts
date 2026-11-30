@@ -69,7 +69,7 @@ function currentMillis(): number {
     await useProductMaster().upsertInventoryFromSessionItems(items);
     try {
       // Normalize or enrich data before storing if needed
-      const facilityId = useProductStore().getCurrentFacility.facilityId || '';
+      const facilityId = useProductStore().getCurrentFacility?.facilityId || '';
       const normalized = items.map((item: any) => ({
         inventoryCountImportId: item.inventoryCountImportId,
         productId: item.productId || null,
