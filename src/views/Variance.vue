@@ -688,7 +688,7 @@ onIonViewDidEnter(async () => {
         maargUrl: commonUtil.getMaargURL(),
         token: commonUtil.getToken(),
         barcodeIdentification: barcodeIdentification,
-        facilityId: useProductStore().getCurrentFacility.facilityId
+        facilityId: useProductStore().getCurrentFacility?.facilityId
       }
     }
   })
@@ -897,7 +897,7 @@ async function saveMatchProduct() {
         maargUrl: commonUtil.getMaargURL(),
         token: commonUtil.getToken(),
         barcodeIdentification: useProductStore().getBarcodeIdentificationPref,
-        facilityId: useProductStore().getCurrentFacility.facilityId
+        facilityId: useProductStore().getCurrentFacility?.facilityId
     }
 
     await aggregationWorkerApi.matchUnmatchedInventoryAdjustment(matchedItem.value.uuid, selectedProductId.value, context);

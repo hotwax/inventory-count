@@ -18,7 +18,13 @@ export default defineConfig(({ mode }) => {
     // A version build (buildVersion vX.Y.Z in VITE_APP_VERSION_CONFIG) is self-contained under /vX.Y.Z/; an empty buildVersion is the root bootstrap.
     base: appBuild ? `/${appBuild}/` : '/',
     build: {
-      outDir: appBuild ? `dist/${appBuild}` : 'dist'
+      outDir: appBuild ? `dist/${appBuild}` : 'dist',
+      rollupOptions: {
+        // One app bundle: the lazily loaded screens and Ionic's lazy parts (ripple, swipe-back) are about 90 KB,
+        // and loading each on first use made a screen fail ("Failed to fetch dynamically imported module",
+        // "Unable to preload CSS") whenever a store's connection dropped mid-shift. Workers stay separate files.
+        output: { inlineDynamicImports: true }
+      }
     },
     plugins: [
       commonEnvPlugin(),
@@ -27,6 +33,10 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: "autoUpdate",
         selfDestroying: true,
+        // sw.js stays deployed so a device that still has an old worker removes it, but the app no longer
+        // registers it on every page load: that request failed whenever the connection dropped and surfaced as
+        // an uncaught "Script .../sw.js load failed".
+        injectRegister: false,
         manifest: manifest as any,
         devOptions: {
           enabled: true

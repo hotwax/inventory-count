@@ -757,6 +757,7 @@ import { commonUtil, translate, logger } from '@common';
 import { WorkerFactory } from '@common/core/workerFactory';
 import { loader } from '@/services/uiUtils';
 import { finishSessionTeardown, waitForSessionTeardown, trackSessionStatusChange, waitForSessionStatusChanges } from '@/services/sessionSyncLifecycle';
+import { describeWorkerError, isWorkerLoadFailure, withTimeout, WORKER_RESTART_ATTEMPTS, WORKER_RESTART_DELAY_MS } from '@/services/workerStartup';
 import Image from "@/components/Image.vue";
 import router from '@/router';
 import type { Remote } from 'comlink'
@@ -871,6 +872,8 @@ const selectedArea = ref(areas[0].value);
 
 let aggregationWorker: Worker | null = null
 let aggregationWorkerApi: Remote<InventorySyncWorker> | null = null
+// The user, facility and token this visit's worker runs with; leaving flushes with the same values.
+let sessionContext: ReturnType<typeof getAggregationContext> | null = null
 
 const countTypeLabel = computed(() =>
   props.inventoryCountTypeId === 'HARD_COUNT' ? 'Hard Count' : 'Directed Count'
@@ -1064,32 +1067,8 @@ async function enterSession() {
     );
 
     // Start the background aggregation worker and schedule periodic aggregation
-    const bgWorker = WorkerFactory.createWorker<InventorySyncWorker>(new URL(InventorySyncWorkerUrl, import.meta.url))
-    aggregationWorker = bgWorker.worker
-    aggregationWorkerApi = bgWorker.api
-    aggregationWorker.onmessage = (event) => {
-      const { type, count } = event.data
-      if (type === 'log') {
-        logger[event.data.level === 'warn' ? 'warn' : 'info'](event.data.message)
-      } else if (type === 'aggregationComplete') {
-        console.info(`Aggregated ${count} products from scans`)
-      }
-    }
-    aggregationWorker.onerror = (err) => {
-      logger.error('[Worker Error]', err.message || err);
-    };
-    aggregationWorker.onmessageerror = (err) => {
-      logger.error('[Worker Message Error]', err);
-    };
-    aggregationWorker.postMessage({
-      type: 'schedule',
-      payload: {
-        workEffortId: props.workEffortId,
-        inventoryCountImportId: props.inventoryCountImportId,
-        intervalMs: 8000,
-        context: getAggregationContext()
-      }
-    })
+    sessionContext = getAggregationContext()
+    startAggregationWorker(id, 0)
     if (isCurrentView(id)) {
       isSessionReady.value = true;
       focusScanner();
@@ -1104,6 +1083,46 @@ async function enterSession() {
       commonUtil.showToast(`${translate("Failed to load session details")}. ${serverError}`);
     }
   }
+}
+
+function startAggregationWorker(id: number, attempt: number) {
+  const bgWorker = WorkerFactory.createWorker<InventorySyncWorker>(new URL(InventorySyncWorkerUrl, import.meta.url))
+  const worker = bgWorker.worker
+  aggregationWorker = worker
+  aggregationWorkerApi = bgWorker.api
+  worker.onmessage = (event) => {
+    const { type, count } = event.data
+    if (type === 'log') {
+      logger[event.data.level === 'warn' ? 'warn' : 'info'](event.data.message)
+    } else if (type === 'aggregationComplete') {
+      console.info(`Aggregated ${count} products from scans`)
+    }
+  }
+  worker.onerror = (event) => {
+    if (!isWorkerLoadFailure(event)) {
+      logger.error(`Count sync worker error sessionId=${props.inventoryCountImportId} error=${describeWorkerError(event)}`);
+      return;
+    }
+    // The script did not download (the connection dropped). Scans stay on the device; start the worker again.
+    logger.warn(`Count sync worker did not load sessionId=${props.inventoryCountImportId} attempt=${attempt + 1}`);
+    if (!isCurrentView(id) || aggregationWorker !== worker || attempt >= WORKER_RESTART_ATTEMPTS) return;
+    worker.terminate();
+    setTimeout(() => {
+      if (isCurrentView(id) && aggregationWorker === worker) startAggregationWorker(id, attempt + 1);
+    }, WORKER_RESTART_DELAY_MS);
+  };
+  worker.onmessageerror = (err) => {
+    logger.error('[Worker Message Error]', err);
+  };
+  worker.postMessage({
+    type: 'schedule',
+    payload: {
+      workEffortId: props.workEffortId,
+      inventoryCountImportId: props.inventoryCountImportId,
+      intervalMs: 8000,
+      context: sessionContext
+    }
+  })
 }
 
 // Retrying runs the same teardown and entry as leaving and coming back, so
@@ -1128,7 +1147,10 @@ function leaveSession() {
   const workerApi = aggregationWorkerApi
   const heartbeat = lockWorker
   const inventoryCountImportId = props.inventoryCountImportId
-  const context = getAggregationContext()
+  // The context the worker was started with. After a logout the store no longer has a facility or user, and
+  // reading them here threw ("Cannot read properties of null (reading 'facilityId')"), which skipped the final sync.
+  const context = sessionContext || getAggregationContext()
+  sessionContext = null
   aggregationWorker = null
   aggregationWorkerApi = null
   lockWorker = null
@@ -1202,7 +1224,7 @@ async function updateSessionOnServer() {
       inventoryCountImportId: props.inventoryCountImportId,
       countImportName: newCountName.value,
       facilityAreaId: selectedArea.value,
-      fromDate: currentLock.value.fromDate
+      fromDate: currentLock.value?.fromDate
     });
 
     if (resp?.status === 200 && resp.data) {
@@ -1272,7 +1294,7 @@ async function loadInventoryItemsWithProgress() {
     while (hasMore) {
       const resp = await useInventoryCountImport().getSessionItemsByImportId({
         inventoryCountImportId: props.inventoryCountImportId,
-        facilityId: useProductStore().getCurrentFacility.facilityId,
+        facilityId: useProductStore().getCurrentFacility?.facilityId,
         pageIndex,
         pageSize
       })
@@ -1576,7 +1598,8 @@ async function handleSessionLock(id = viewId) {
           if (!isCurrentView(id)) return;
           const { type, thruDate } = event.data;
           if (type === 'heartbeatSuccess') {
-            currentLock.value.thruDate = thruDate;
+            // A beat already in flight can answer after the lock was released (submit, discard).
+            if (currentLock.value) currentLock.value.thruDate = thruDate;
           } else if (type === 'lockForceReleased') {
             commonUtil.showToast('Session lock was force-released by another user.');
             await releaseSessionLock();
@@ -1638,7 +1661,8 @@ async function handleSessionLock(id = viewId) {
           if (!isCurrentView(id)) return;
           const { type, thruDate } = event.data;
           if (type === 'heartbeatSuccess') {
-            currentLock.value.thruDate = thruDate;
+            // A beat already in flight can answer after the lock was released (submit, discard).
+            if (currentLock.value) currentLock.value.thruDate = thruDate;
           } else if (type === 'lockForceReleased') {
             commonUtil.showToast('Session lock was force-released by another user.');
             await releaseSessionLock();
@@ -1789,7 +1813,7 @@ async function saveMatchProduct() {
     token: commonUtil.getToken(),
     omsUrl: commonUtil.getOmsURL(),
     userLoginId: useUserProfile().getUserProfile?.username,
-    facilityId: useProductStore().getCurrentFacility.facilityId,
+    facilityId: useProductStore().getCurrentFacility?.facilityId,
     isRequested: existingUndirected ? existingUndirected.isRequested : props.inventoryCountTypeId === 'DIRECTED_COUNT' ? 'N' : 'Y',
   };
 
@@ -1827,14 +1851,16 @@ function getAggregationContext() {
     token: commonUtil.getToken(),
     barcodeIdentification: useProductStore().getBarcodeIdentificationPref,
     inventoryCountTypeId: props.inventoryCountTypeId,
-    facilityId: useProductStore().getCurrentFacility.facilityId
+    facilityId: useProductStore().getCurrentFacility?.facilityId
   };
 }
 
 /** Resolves once the worker has aggregated and synced everything it can for this session. */
 async function finalizeAggregationAndSync() {
   if (!aggregationWorkerApi) throw new Error('Count sync is not ready');
-  return aggregationWorkerApi.flushSession(props.inventoryCountImportId, getAggregationContext());
+  // A worker that never loaded never answers; with a limit, submit reports that counts are still on the device.
+  return withTimeout(aggregationWorkerApi.flushSession(props.inventoryCountImportId, sessionContext || getAggregationContext()),
+    60000, 'Count sync did not answer');
 }
 
 async function confirmSubmit() {
@@ -1868,9 +1894,10 @@ async function confirmSubmit() {
     // Once the user has left, the lock and heartbeat may belong to a later visit.
     if (!isCurrentView(id)) return
     inventoryCountImport.value.statusId = 'SESSION_SUBMITTED'
+    // Stop the heartbeat first: a beat sent after the release would extend the lock it just ended.
+    if (lockWorker) await lockWorker.stopHeartbeat()
     await releaseSessionLock()
     if (!isCurrentView(id)) return
-    if (lockWorker) await lockWorker.stopHeartbeat()
     commonUtil.showToast('Session submitted successfully')
     router.replace(`/count-progress-review/${props.workEffortId}`)
   } catch (err) {
@@ -1894,13 +1921,13 @@ async function confirmDiscard() {
     await trackSessionStatusChange(props.inventoryCountImportId, () => useInventoryCountImport().updateSession({
       inventoryCountImportId: props.inventoryCountImportId,
       statusId: 'SESSION_VOIDED',
-      fromDate: currentLock.value.fromDate
+      fromDate: currentLock.value?.fromDate
     }))
     if (!isCurrentView(id)) return
     inventoryCountImport.value.statusId = 'SESSION_VOIDED'
+    if (lockWorker) await lockWorker.stopHeartbeat()
     await releaseSessionLock()
     if (!isCurrentView(id)) return
-    if (lockWorker) await lockWorker.stopHeartbeat()
     commonUtil.showToast('Session discarded')
     await router.push('/tabs/count')
   } catch (err) {

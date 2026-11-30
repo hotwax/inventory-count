@@ -5,10 +5,13 @@ import { useInventoryCountImport } from "@/composables/useInventoryCountImport";
 import { finishSessionTeardown, waitForSessionTeardown } from "@/services/sessionSyncLifecycle";
 import { useProductStore } from "@/stores/productStore";
 import { useUserProfile } from "@/stores/userProfileStore";
+import { describeWorkerError, isWorkerLoadFailure, withTimeout, WORKER_RESTART_ATTEMPTS, WORKER_RESTART_DELAY_MS } from "@/services/workerStartup";
 import type { InventorySyncWorker } from "@/workers/backgroundAggregation";
 import InventorySyncWorkerUrl from "@/workers/backgroundAggregation?worker&url";
 import type { LockHeartbeatWorker } from "@/workers/lockHeartbeatWorker";
 import LockHeartbeatWorkerUrl from "@/workers/lockHeartbeatWorker?worker&url";
+
+const FLUSH_TIMEOUT_MS = 60000;
 
 /** Own the lock and sync writer even when handcount is opened without the scanner. */
 export function useHandCountSession() {
@@ -21,10 +24,13 @@ export function useHandCountSession() {
   let lock: any;
   let heartbeat: ReturnType<typeof WorkerFactory.createWorker<LockHeartbeatWorker>> | undefined;
   let sync: ReturnType<typeof WorkerFactory.createWorker<InventorySyncWorker>> | undefined;
+  // The user, facility and token the sync worker was started with. stop() flushes with the same values: after a
+  // logout the store has no facility, and reading it there threw and skipped the final flush.
+  let syncContext: ReturnType<typeof context> | undefined;
   const context = () => ({
     omsUrl: commonUtil.getOmsURL(), omsInstance: commonUtil.getOMSInstanceName(),
     maargUrl: commonUtil.getMaargURL(), token: commonUtil.getToken(),
-    userLoginId: user.getUserProfile?.username, facilityId: products.getCurrentFacility.facilityId,
+    userLoginId: user.getUserProfile?.username, facilityId: products.getCurrentFacility?.facilityId,
     barcodeIdentification: products.getBarcodeIdentificationPref, inventoryCountTypeId: "DIRECTED_COUNT"
   });
   const ok = (response: any) => response?.status === 200 && !commonUtil.hasError(response);
@@ -34,9 +40,10 @@ export function useHandCountSession() {
     ++revision;
     const previousSync = sync, previousHeartbeat = heartbeat, previousSession = sessionId;
     const shouldFlush = flushPending && mutable.value;
-    const previousContext = previousSync ? context() : undefined;
+    const previousContext = previousSync ? (syncContext || context()) : undefined;
     mutable.value = false;
     sync = undefined;
+    syncContext = undefined;
     heartbeat = undefined;
     lock = undefined;
     // Register synchronously: a scanner/handcount entry waits before creating another writer.
@@ -94,26 +101,56 @@ export function useHandCountSession() {
     lease.worker.onmessage = event => {
       if(current !== revision) {return;}
       if(event.data.type === "heartbeatSuccess") {
-        lock.thruDate = event.data.thruDate;
-      } else if(["lockForceReleased", "lockExpired", "reacquireLock", "heartbeatError"].includes(event.data.type)) {
+        if(lock) {lock.thruDate = event.data.thruDate;}
+      } else if(event.data.type === "heartbeatError") {
+        // One failed beat (usually a dropped connection) does not end the lease: the lock is held until its
+        // thruDate, and the next beat extends it. lockExpired reports a lease that really ran out.
+        logger.warn(`Handcount lock heartbeat failed sessionId=${inventoryCountImportId} error=${event.data.error}`);
+      } else if(["lockForceReleased", "lockExpired", "reacquireLock"].includes(event.data.type)) {
         lost = true;
         logger.warn(`Handcount lock lost sessionId=${inventoryCountImportId} reason=${event.data.type}`);
         stop(false); // Fail closed; retry/re-entry obtains a fresh lease and preserves drafts.
       }
     };
-    lease.worker.onerror = () => { if(current === revision) {lost = true; stop(false);} };
+    lease.worker.onerror = event => {
+      if(current !== revision) {return;}
+      // Without its heartbeat the lease would run out unseen, so stop editing; Retry starts a new lease.
+      logger.warn(`Handcount lock worker failed sessionId=${inventoryCountImportId} error=${describeWorkerError(event)}`);
+      lost = true;
+      stop(false);
+    };
     await lease.api.startHeartbeat({ inventoryCountImportId, lock: JSON.parse(JSON.stringify(acquired)),
       leaseSeconds: 300, gracePeriod: 0, maargUrl: commonUtil.getMaargURL(), token: commonUtil.getToken() || "",
       userId: user.getUserProfile?.username, deviceId: user.getDeviceId });
     if(current !== revision || lost) {return;}
-    sync = WorkerFactory.createWorker<InventorySyncWorker>(new URL(InventorySyncWorkerUrl, import.meta.url));
+    syncContext = context();
+    startSync(inventoryCountImportId, current, 0);
+    mutable.value = true;
+  }
+
+  function startSync(inventoryCountImportId: string, current: number, attempt: number) {
+    const created = WorkerFactory.createWorker<InventorySyncWorker>(new URL(InventorySyncWorkerUrl, import.meta.url));
+    sync = created;
     // The worker posts log lines because it has no logger. Comlink answers by message id, so this does not interfere.
-    sync.worker.onmessage = event => {
+    created.worker.onmessage = event => {
       if(event.data?.type === "log") {logger[event.data.level === "warn" ? "warn" : "info"](event.data.message);}
     };
-    sync.worker.onerror = event => { logger.error(`Handcount sync worker crashed sessionId=${inventoryCountImportId} error=${event?.message}`); };
-    sync.worker.postMessage({ type: "schedule", payload: { inventoryCountImportId, intervalMs: 8000, context: context() } });
-    mutable.value = true;
+    created.worker.onerror = event => {
+      const stale = current !== revision || sync !== created;
+      if(!isWorkerLoadFailure(event)) {
+        logger.error(`Handcount sync worker error sessionId=${inventoryCountImportId} error=${describeWorkerError(event)}`);
+
+        return;
+      }
+      // The script did not download (the connection dropped). Start it again; counts stay on the device meanwhile.
+      logger.warn(`Handcount sync worker did not load sessionId=${inventoryCountImportId} attempt=${attempt + 1}`);
+      if(stale || attempt >= WORKER_RESTART_ATTEMPTS) {return;}
+      created.worker.terminate();
+      setTimeout(() => {
+        if(current === revision && sync === created) {startSync(inventoryCountImportId, current, attempt + 1);}
+      }, WORKER_RESTART_DELAY_MS);
+    };
+    created.worker.postMessage({ type: "schedule", payload: { inventoryCountImportId, intervalMs: 8000, context: syncContext } });
   }
 
   async function checkMutable() {
@@ -139,7 +176,9 @@ export function useHandCountSession() {
 
   async function flush() {
     if(!sync || !mutable.value) {throw new Error("Session sync unavailable");}
-    const result = await sync.api.flushSession(sessionId, context());
+    // A worker that never loaded never answers; after the limit the save reports "waiting to sync".
+    const result = await withTimeout(sync.api.flushSession(sessionId, syncContext || context()), FLUSH_TIMEOUT_MS,
+      "Session sync did not answer");
     const clean = !result.pendingScans && !result.pendingRecords && !result.unmatchedRecords;
     if(!clean) {
       logger.warn(`Handcount sync incomplete sessionId=${sessionId} pendingScans=${result.pendingScans} pendingRecords=${result.pendingRecords} unmatched=${result.unmatchedRecords}`);

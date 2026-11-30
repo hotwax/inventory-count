@@ -122,6 +122,11 @@
           </ion-list>
         </ion-card>
       </template>
+      <div v-else-if="loadFailed" class="empty-state" data-testid="count-load-failed">
+        <h2 data-testid="count-load-failed-header">{{ translate("Could not load cycle counts") }}</h2>
+        <p data-testid="count-load-failed-msg">{{ translate("Check the connection and try again.") }}</p>
+        <ion-button fill="outline" @click="retryLoad()" data-testid="count-load-failed-retry-btn">{{ translate("Retry") }}</ion-button>
+      </div>
       <div v-else class="empty-state" data-testid="count-empty-state">
         <img src="/img/empty-state/perform-cycle-count.png" alt="Performed cycle count"/>
         <h2 data-testid="count-empty-state-header">{{ translate("All caught up!") }}</h2>
@@ -177,6 +182,7 @@ import { translate, commonUtil, logger } from '@common';
 import { computed, ref } from "vue";
 import router from '@/router';
 import { loader } from "@/services/uiUtils";
+import { isConnectionError } from "@/services/connectionError";
 import { useInventoryCountRun } from '@/composables/useInventoryCountRun';
 import { useInventoryCountImport } from '@/composables/useInventoryCountImport';
 
@@ -189,6 +195,9 @@ import Actions from "@/authorization/actions";
 const cycleCounts = ref([]);
 const isScrollable = ref(true);
 let isLoading = ref(false);
+// The last load failed, so an empty list means "not loaded", not "no counts".
+const loadFailed = ref(false);
+const CONNECTION_RETRY_MS = 2000;
 const pageIndex = ref(0);
 const pageSize = 250;
 
@@ -262,10 +271,8 @@ async function getCycleCounts(reset = false) {
     return;
   }
 
-  if (reset) {
-    pageIndex.value = 0;
-    cycleCounts.value.splice(0);
-  }
+  // The list on screen stays until the new one arrives, so a failed reload does not empty it.
+  if (reset) pageIndex.value = 0;
 
   const params = {
     pageSize: pageSize,
@@ -277,7 +284,16 @@ async function getCycleCounts(reset = false) {
   };
 
   try {
-    const { workEfforts, isScrollable: scrollable } = await useInventoryCountRun().getCreatedAndAssignedWorkEfforts(params);
+    let result;
+    try {
+      result = await useInventoryCountRun().getCreatedAndAssignedWorkEfforts(params);
+    } catch (err) {
+      // A store's connection often drops for a moment; one quiet retry covers most of those.
+      if (!isConnectionError(err)) throw err;
+      await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_MS));
+      result = await useInventoryCountRun().getCreatedAndAssignedWorkEfforts(params);
+    }
+    const { workEfforts, isScrollable: scrollable } = result;
 
     let combined = [];
     if (pageIndex.value === 0) {
@@ -288,13 +304,25 @@ async function getCycleCounts(reset = false) {
     cycleCounts.value = sortCycleCounts(combined);
 
     isScrollable.value = scrollable;
+    loadFailed.value = false;
   } catch (err) {
-    const serverError = commonUtil.getErrorMessage(err);
-    logger.error('Error loading cycle counts:', err);
-    commonUtil.showToast(`${translate('Failed to load cycle counts.')} ${serverError}`);
+    loadFailed.value = true;
+    if (isConnectionError(err)) {
+      logger.warn('Could not load cycle counts: no connection', commonUtil.getErrorMessage(err));
+      commonUtil.showToast(translate('Could not load cycle counts. Check the connection and try again.'));
+    } else {
+      const serverError = commonUtil.getErrorMessage(err);
+      logger.error('Error loading cycle counts:', err);
+      commonUtil.showToast(`${translate('Failed to load cycle counts.')} ${serverError}`);
+    }
   } finally {
     isLoading.value = false;
   }
+}
+
+async function retryLoad() {
+  isLoading.value = true;
+  await getCycleCounts(true);
 }
 
 function sortCycleCounts(list) {
