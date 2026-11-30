@@ -57,10 +57,6 @@ export const useUserProfile = defineStore('userProfile', {
         sort: 'assigned'
       }
     } as any,
-    pwaState: {
-      updateExists: false as boolean,
-      registration: null as any
-    },
   }),
 
   persist: true,
@@ -77,7 +73,6 @@ export const useUserProfile = defineStore('userProfile', {
     getListPageFilters: (state) => (segment: string) => {
       return state.uiFilters[segment] || {}
     },
-    getPwaState: (state) => state.pwaState,
     getDetailPageFilters: (state) => state.uiFilters.reviewDetail,
     getSessionDetailFilters: (state) => state.uiFilters.sessionDetail,
     hasPermission: (state: any) => (permissionId: string): boolean => {
@@ -176,10 +171,6 @@ export const useUserProfile = defineStore('userProfile', {
 
     setDeviceId(deviceId: string) {
       this.deviceId = deviceId
-    },
-    updatePwaState(payload: any) {
-      this.pwaState.registration = payload.registration;
-      this.pwaState.updateExists = payload.updateExists;
     },
 
     async fetchUserProfile(): Promise<any> {
