@@ -56,7 +56,7 @@ import {
   loadingController
 } from '@ionic/vue';
 import { computed, onBeforeMount, onMounted, onUnmounted, ref } from 'vue';
-import { commonUtil, translate, logger, emitter, useIosKeyboardScroll, useSessionChangeAlert } from "@common";
+import { commonUtil, translate, logger, emitter, useIosKeyboardScroll, useSessionChangeAlert, useAppUpdate } from "@common";
 import { useProductStore } from '@/stores/productStore';
 import { Settings } from 'luxon';
 import { useUserProfile } from './stores/userProfileStore';
@@ -103,7 +103,11 @@ onBeforeMount(() => {
   emitter.on("dismissLoader", dismissLoader);
 });
 
+// Shows the framework's update toast; it never reloads on its own, so unsaved work is safe.
+const { startAppUpdateWatch } = useAppUpdate();
+
 onMounted(async () => {
+  startAppUpdateWatch();
   if (userProfile?.value?.timeZone) {
     Settings.defaultZone = userProfile.value.timeZone;
   }
