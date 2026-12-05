@@ -14,7 +14,7 @@ jobs:
       app: hotwax/inventory-count
       appDir: inventory-count
       reuseHostedVersions: true
-      accxuiVersion: v1.12.0
+      accxuiVersion: e4dd10f877efdd9ff448ee5acde7175a79051442
     secrets:
       envPAT: ${{ secrets.envPAT }}
       UAT_FIREBASE_SERVICE_ACCOUNT: ${{ secrets.UAT_FIREBASE_SERVICE_ACCOUNT }}

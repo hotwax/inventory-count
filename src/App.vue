@@ -1,5 +1,12 @@
 <template>
   <ion-app v-if="showMenu" data-testid="app-root">
+    <ion-toast
+      v-if="showMenu && router.currentRoute.value.matched.length > 0 && inventoryUrl"
+      :is-open="showInventoryNotice"
+      :message="translate('Manage cycle counts in the new Inventory app.')"
+      :buttons="inventoryNoticeButtons"
+      @didDismiss="dismissInventoryNotice"
+    />
     <IonSplitPane content-id="main-content" when="lg">
       <ion-menu content-id="main-content" type="overlay" data-testid="app-side-menu">
         <ion-header>
@@ -41,6 +48,7 @@
 <script setup lang="ts">
 import {
   IonApp,
+  IonToast,
   IonRouterOutlet,
   IonSplitPane,
   IonContent,
@@ -56,7 +64,7 @@ import {
   loadingController
 } from '@ionic/vue';
 import { computed, onBeforeMount, onMounted, onUnmounted, ref } from 'vue';
-import { commonUtil, translate, logger, emitter, useIosKeyboardScroll, useSessionChangeAlert, useAppUpdate } from "@common";
+import { buildAppUrl, commonUtil, translate, logger, emitter, useIosKeyboardScroll, useSessionChangeAlert, useAppUpdate } from "@common";
 import { useProductStore } from '@/stores/productStore';
 import { Settings } from 'luxon';
 import { useUserProfile } from './stores/userProfileStore';
@@ -77,6 +85,22 @@ const showMenu = computed(() => {
   const isExcluded = excludedPaths.some(path => fullPath.includes(path));
   return !isExcluded && useUserProfile().hasPermission(Actions.APP_INV_COUNT_ADMIN);
 });
+
+const inventoryUrl = buildAppUrl("inventory", "/assigned");
+const noticeKey = "inventory-count.inventoryNoticeDismissed";
+const showInventoryNotice = ref(!sessionStorage.getItem(noticeKey));
+const inventoryNoticeButtons = [
+  { text: translate("Open Inventory"), handler: () => {
+    dismissInventoryNotice();
+    if (inventoryUrl) window.open(inventoryUrl, "_blank", "noopener");
+  } },
+  { text: translate("Dismiss"), role: "cancel", handler: dismissInventoryNotice },
+];
+
+function dismissInventoryNotice() {
+  showInventoryNotice.value = false;
+  sessionStorage.setItem(noticeKey, "true");
+}
 
 const loader = ref(null) as any;
 
