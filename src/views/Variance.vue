@@ -96,7 +96,7 @@
                 <ion-text color="medium">
                   <p>{{ translate("Total:") }} {{ totalVarianceUnits }} {{ totalVarianceUnits === 1 ? translate("unit") : translate("units") }} {{ translate("across") }} {{ totalVarianceProducts }} {{ totalVarianceProducts === 1 ? translate("product") : translate("products") }}</p>
                 </ion-text>
-                <ion-button @click="logVariance()" :disabled="unmatchedItems.length > 0 || isLogVarianceDisabled || !inventoryAdjustments.length">
+                <ion-button @click="logVariance()" :disabled="!optedVarianceReason || unmatchedItems.length > 0 || isLogVarianceDisabled || !inventoryAdjustments.length">
                   {{ translate("Log Variance") }}
                 </ion-button>
               </div>
@@ -296,7 +296,7 @@
                 <p class="ion-no-margin">{{ totalVarianceUnits }} {{ totalVarianceUnits === 1 ? translate("unit") : translate("units") }} {{ translate("across") }} {{ totalVarianceProducts }} {{ totalVarianceProducts === 1 ? translate("product") : translate("products") }}</p>
               </ion-text>
             </div>
-            <ion-button :disabled="!handCountedProducts?.length || hasProductWithZeroQuantity" fill="outline" color="primary" @click="logHandCountedItemVariances">
+            <ion-button :disabled="!optedVarianceReasonForHandCounted || !handCountedProducts?.length || hasProductWithZeroQuantity" fill="outline" color="primary" @click="logHandCountedItemVariances">
               {{ translate("Log Variance") }}
             </ion-button>
           </div>
@@ -728,19 +728,22 @@ const negateVariancesForHandCounted = computed(() => optedActionForHandCounted.v
 const selectedSegment = ref<'matched' | 'unmatched'>('matched');
 
 const getVarianceReasonEnums = async () => {
-  const resp = await api({
-    url: 'admin/enums',
-    method: 'GET',
-    params: {
-      enumTypeId: 'IID_REASON',
-      pageNoLimit: true
-    }
-  });
-  varianceReasons.value = resp?.data?.map((enumItem: any) => ({
-    label: enumItem.description,
-    value: enumItem.enumId
-  })) || [];
-
+  try {
+    const resp = await api({
+      url: 'admin/enums',
+      method: 'GET',
+      params: { enumTypeId: 'INV_VARIANCE_REASON', pageNoLimit: true }
+    });
+    if (!Array.isArray(resp?.data)) throw resp;
+    varianceReasons.value = resp.data.map((row: any) => ({ label: row.description || row.enumId, value: row.enumId }));
+  } catch (error) {
+    varianceReasons.value = [];
+    logger.error("Could not load variance reasons", error);
+    commonUtil.showToast(translate("Could not load variance reasons."));
+  }
+  const available = new Set(varianceReasons.value.map(reason => reason.value));
+  if (!available.has(optedVarianceReason.value)) optedVarianceReason.value = null;
+  if (!available.has(optedVarianceReasonForHandCounted.value)) optedVarianceReasonForHandCounted.value = null;
 };
 
 function getScanContext(item: any) {
