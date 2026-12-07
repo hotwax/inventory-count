@@ -31,8 +31,8 @@
 
         <template v-else>
           <!-- Pending items stay available without closing the camera. -->
-          <button v-if="pendingItems.length && !confirmVisible" type="button" class="cam-nextup" data-testid="camera-scanner-nextup" @click="pendingItemsVisible = true">
-            <ion-thumbnail v-if="pendingItems[0].imageUrl">
+          <ion-item v-if="pendingItems.length && !confirmVisible" button :detail="false" lines="none" class="cam-nextup" data-testid="camera-scanner-nextup" @click="pendingItemsVisible = true">
+            <ion-thumbnail v-if="pendingItems[0].imageUrl" slot="start">
               <Image :src="pendingItems[0].imageUrl" :key="pendingItems[0].imageUrl" />
             </ion-thumbnail>
             <ion-label>
@@ -41,7 +41,7 @@
               <ion-text color="medium"><p v-if="pendingItems[0].secondary">{{ pendingItems[0].secondary }}</p></ion-text>
               <ion-text color="primary"><p>{{ translate("View list") }}</p></ion-text>
             </ion-label>
-          </button>
+          </ion-item>
 
           <ion-popover :is-open="pendingItemsVisible && !confirmVisible" @didDismiss="pendingItemsVisible = false" class="cam-pending-popover" data-testid="camera-scanner-pending-list">
             <ion-content>
@@ -492,15 +492,10 @@ onBeforeUnmount(() => { stopCamera(); });
   position: absolute;
   top: var(--spacer-xs);
   inset-inline: var(--spacer-sm);
-  width: calc(100% - (2 * var(--spacer-sm)));
-  display: flex;
-  align-items: center;
-  gap: var(--spacer-xs);
-  padding: var(--spacer-xs);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.72);
-  border: 0;
-  text-align: start;
+  --padding-start: var(--spacer-xs);
+  --inner-padding-end: var(--spacer-xs);
+  --border-radius: 8px;
+  --background: rgba(0, 0, 0, 0.72);
   z-index: 2;
 }
 
